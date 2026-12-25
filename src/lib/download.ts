@@ -30,6 +30,7 @@ export function saveBlob(blob: Blob, filename: string, mobileTarget: Window | nu
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
-export function buildFilename(format: 'png' | 'jpg', quality: 'standard' | 'hd') {
-  return quality === 'hd' ? `clearcut-image-hd.${format}` : `clearcut-image.${format}`
+export function buildFilename(name: string, format: 'png' | 'jpg') {
+  const base = name.replace(/\.[^.]+$/, '').trim() || 'picture'
+  return `${base}-cutout.${format}`
 }

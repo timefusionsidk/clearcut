@@ -1,153 +1,205 @@
 import { gradientById } from './gradients'
-import type { EditorSettings } from './types'
+import type { Adjustments, EditorSettings, Pic } from './types'
 
-/** Longest edge used for the "standard" download and the live preview. */
-export const STANDARD_MAX = 1400
-/** Longest edge used for the on-screen preview canvas. */
+/** Longest edge of the "Smaller" download. */
+export const SMALL_MAX = 1400
+/** Longest edge of the picture on the mat. */
 export const PREVIEW_MAX = 1100
+/** Phones refuse canvases much larger than this. */
+const EDGE_MAX = 4096
+const AREA_MAX = 16_000_000
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()
-    img.crossOrigin = 'anonymous'
     img.onload = () => resolve(img)
     img.onerror = () => reject(new Error('Could not read that image.'))
     img.src = src
   })
 }
 
-type ComposeInput = {
-  /** Transparent PNG created by the local browser model. */
-  cutout: HTMLImageElement
-  /** The user's original upload, needed for the "blur original" background. */
-  original: HTMLImageElement | null
-  /** A locally-chosen background image, if any. */
-  backgroundImage: HTMLImageElement | null
-  settings: EditorSettings
-  /** Longest edge of the output. Omit for the cutout's native resolution. */
-  maxDimension?: number
-  /** Flatten transparency onto white — used for JPG export. */
-  flatten?: boolean
+const sizeOf = (pic: Pic) =>
+  pic instanceof HTMLImageElement ? [pic.naturalWidth, pic.naturalHeight] : [pic.width, pic.height]
+
+export function blank(width: number, height: number) {
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(width))
+  canvas.height = Math.max(1, Math.round(height))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas is not available in this browser.')
+  ctx.imageSmoothingQuality = 'high'
+  return { canvas, ctx }
 }
 
-/**
- * Renders the final image. The same function drives both the live preview and
- * every download, so what a user sees is exactly what they get — only the
- * output resolution differs.
- */
+/** A copy no longer than `edge`, and never too large for a phone. */
+export function fitted(pic: Pic, edge = EDGE_MAX) {
+  const [w, h] = sizeOf(pic)
+  const scale = Math.min(1, edge / Math.max(w, h), Math.sqrt(AREA_MAX / (w * h)))
+  const { canvas, ctx } = blank(w * scale, h * scale)
+  ctx.drawImage(pic, 0, 0, canvas.width, canvas.height)
+  return canvas
+}
+
+export async function readPicture(file: Blob) {
+  const url = URL.createObjectURL(file)
+  try {
+    return fitted(await loadImage(url))
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+type ComposeInput = {
+  cutout: Pic
+  /** The untouched picture, for the "blurred photo" paper. */
+  original: Pic
+  /** The visitor's own background picture, if any. */
+  backgroundImage: Pic | null
+  settings: EditorSettings
+  /** Longest edge of the output. Omit for full size. */
+  maxDimension?: number
+  /** Put white under see-through areas, for JPG. */
+  flatten?: boolean
+  /** The mat draws the paper and the subject on separate layers. */
+  only?: 'paper' | 'subject'
+}
+
+/** Draws the mat and every download, so what people see is what they get. */
 export function compose({
   cutout,
   original,
   backgroundImage,
   settings,
-  maxDimension,
+  maxDimension = Infinity,
   flatten = false,
+  only,
 }: ComposeInput): HTMLCanvasElement {
-  const nw = cutout.naturalWidth || cutout.width
-  const nh = cutout.naturalHeight || cutout.height
-  const longest = Math.max(nw, nh)
-  const ratio = maxDimension && longest > maxDimension ? maxDimension / longest : 1
-
-  const W = Math.max(1, Math.round(nw * ratio))
-  const H = Math.max(1, Math.round(nh * ratio))
-
-  const canvas = document.createElement('canvas')
-  canvas.width = W
-  canvas.height = H
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return canvas
-
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-
-  /** Scale factor so blur/shadow sizes read the same at any resolution. */
+  const [nw, nh] = sizeOf(cutout)
+  const ratio = Math.min(1, maxDimension / Math.max(nw, nh))
+  const { canvas, ctx } = blank(nw * ratio, nh * ratio)
+  const { width: W, height: H } = canvas
+  /** Keeps blur and shadow looking the same at any size. */
   const s = Math.max(W, H) / 1000
   const { background, adjustments, shadow } = settings
 
-  /* ---------------- background ---------------- */
-  if (background.kind === 'color') {
-    ctx.fillStyle = background.color
-    ctx.fillRect(0, 0, W, H)
-  } else if (background.kind === 'gradient') {
-    const g = gradientById(background.gradientId)
-    const grad = ctx.createLinearGradient(0, 0, W, H)
-    g.stops.forEach((stop, i) => grad.addColorStop(i / (g.stops.length - 1), stop))
-    ctx.fillStyle = grad
-    ctx.fillRect(0, 0, W, H)
-  } else if (background.kind === 'image' && backgroundImage) {
-    drawCover(ctx, backgroundImage, W, H)
-  } else if (background.kind === 'blur' && original) {
-    ctx.save()
-    ctx.filter = `blur(${background.blurAmount * s}px)`
-    // Slight overscan so the blur doesn't feather in from the canvas edge.
-    drawCover(ctx, original, W, H, 1.08)
-    ctx.restore()
-  } else if (flatten) {
-    ctx.fillStyle = '#FFFFFF'
-    ctx.fillRect(0, 0, W, H)
+  if (only !== 'subject') {
+    if (background.kind === 'color') {
+      ctx.fillStyle = background.color
+      ctx.fillRect(0, 0, W, H)
+    } else if (background.kind === 'gradient') {
+      const { stops } = gradientById(background.gradientId)
+      const grad = ctx.createLinearGradient(0, 0, W, H)
+      stops.forEach((stop, i) => grad.addColorStop(i / (stops.length - 1), stop))
+      ctx.fillStyle = grad
+      ctx.fillRect(0, 0, W, H)
+    } else if (background.kind === 'image' && backgroundImage) {
+      drawCover(ctx, backgroundImage, W, H)
+    } else if (background.kind === 'blur') {
+      // Blur a larger copy, so the soft edges fall outside the picture.
+      const radius = background.blurAmount * s
+      const edge = Math.ceil(radius * 3)
+      const layer = blank(W + edge * 2, H + edge * 2)
+      drawCover(layer.ctx, original, W + edge * 2, H + edge * 2)
+      ctx.drawImage(blurred(layer.canvas, radius), -edge, -edge)
+    } else if (flatten) {
+      ctx.fillStyle = '#FFFFFF'
+      ctx.fillRect(0, 0, W, H)
+    }
   }
+  if (only === 'paper') return canvas
 
-  /* ---------------- subject placement ---------------- */
   const sw = W * adjustments.scale
   const sh = H * adjustments.scale
   const x = (W - sw) / 2 + (adjustments.offsetX / 100) * W
   const y = (H - sh) / 2 + (adjustments.offsetY / 100) * H
 
-  /* ---------------- drop shadow ---------------- */
-  // Rendered on its own layer, then the subject silhouette is punched back out,
-  // leaving only the shadow. That keeps the shadow crisp and independent of the
-  // colour filters applied to the subject itself.
+  // The shadow gets its own layer with the subject punched back out, so the
+  // colour settings below never touch it.
   if (shadow.enabled && shadow.opacity > 0) {
-    const layer = document.createElement('canvas')
-    layer.width = W
-    layer.height = H
-    const lctx = layer.getContext('2d')
-    if (lctx) {
-      lctx.shadowColor = `rgba(24, 22, 20, ${shadow.opacity / 100})`
-      lctx.shadowBlur = shadow.blur * s
-      lctx.shadowOffsetX = shadow.distance * 0.45 * s
-      lctx.shadowOffsetY = shadow.distance * s
-      lctx.drawImage(cutout, x, y, sw, sh)
-      lctx.shadowColor = 'transparent'
-      lctx.shadowBlur = 0
-      lctx.globalCompositeOperation = 'destination-out'
-      lctx.drawImage(cutout, x, y, sw, sh)
-      ctx.drawImage(layer, 0, 0)
-    }
+    const layer = blank(W, H)
+    layer.ctx.shadowColor = `rgba(24, 12, 18, ${shadow.opacity / 100})`
+    layer.ctx.shadowBlur = shadow.blur * s
+    layer.ctx.shadowOffsetX = shadow.distance * 0.45 * s
+    layer.ctx.shadowOffsetY = shadow.distance * s
+    layer.ctx.drawImage(cutout, x, y, sw, sh)
+    layer.ctx.shadowColor = 'transparent'
+    layer.ctx.globalCompositeOperation = 'destination-out'
+    layer.ctx.drawImage(cutout, x, y, sw, sh)
+    ctx.drawImage(layer.canvas, 0, 0)
   }
 
-  /* ---------------- subject ---------------- */
-  const filters = [
-    adjustments.brightness !== 100 ? `brightness(${adjustments.brightness}%)` : '',
-    adjustments.contrast !== 100 ? `contrast(${adjustments.contrast}%)` : '',
-    adjustments.saturation !== 100 ? `saturate(${adjustments.saturation}%)` : '',
-    adjustments.blur > 0 ? `blur(${adjustments.blur * s}px)` : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  ctx.save()
-  if (filters) ctx.filter = filters
-  ctx.drawImage(cutout, x, y, sw, sh)
-  ctx.restore()
-
+  const { brightness, contrast, saturation, blur } = adjustments
+  if (brightness === 100 && contrast === 100 && saturation === 100 && !blur) {
+    ctx.drawImage(cutout, x, y, sw, sh)
+    return canvas
+  }
+  let layer = blank(W, H)
+  layer.ctx.drawImage(cutout, x, y, sw, sh)
+  if (canFilter()) {
+    const lit = blank(W, H)
+    lit.ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`
+    lit.ctx.drawImage(layer.canvas, 0, 0)
+    layer = lit
+  } else {
+    const pixels = layer.ctx.getImageData(0, 0, W, H)
+    light(pixels.data, adjustments)
+    layer.ctx.putImageData(pixels, 0, 0)
+  }
+  ctx.drawImage(blur ? blurred(layer.canvas, blur * s) : layer.canvas, 0, 0)
   return canvas
 }
 
-/** Draws an image as a centred "cover" fill, optionally overscanned. */
-function drawCover(
-  ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
-  W: number,
-  H: number,
-  overscan = 1,
-) {
-  const iw = img.naturalWidth || img.width
-  const ih = img.naturalHeight || img.height
-  const scale = Math.max(W / iw, H / ih) * overscan
-  const w = iw * scale
-  const h = ih * scale
-  ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h)
+/* Safari has no canvas filters, so there the same effects are done by hand. */
+let filters: boolean | null = null
+const canFilter = () => (filters ??= typeof CanvasRenderingContext2D !== 'undefined' && 'filter' in CanvasRenderingContext2D.prototype)
+
+function blurred(source: HTMLCanvasElement, radius: number) {
+  const { width: W, height: H } = source
+  const out = blank(W, H)
+  if (canFilter()) {
+    out.ctx.filter = `blur(${radius}px)`
+    out.ctx.drawImage(source, 0, 0)
+    return out.canvas
+  }
+  // Halve it until a pixel is about as wide as the blur, then grow it back.
+  let small = source
+  for (let left = radius; left > 1; left /= 2) {
+    const next = blank(small.width / 2, small.height / 2)
+    next.ctx.drawImage(small, 0, 0, next.canvas.width, next.canvas.height)
+    small = next.canvas
+  }
+  while (small.width * 2 < W) {
+    const next = blank(small.width * 2, small.height * 2)
+    next.ctx.drawImage(small, 0, 0, next.canvas.width, next.canvas.height)
+    small = next.canvas
+  }
+  out.ctx.drawImage(small, 0, 0, W, H)
+  return out.canvas
+}
+
+function light(data: Uint8ClampedArray, { brightness, contrast, saturation }: Adjustments) {
+  const b = brightness / 100
+  const c = contrast / 100
+  const s = saturation / 100
+  const lift = 127.5 * (1 - c)
+  const clip = (n: number) => (n < 0 ? 0 : n > 255 ? 255 : n)
+  for (let i = 0; i < data.length; i += 4) {
+    if (!data[i + 3]) continue
+    const r = clip(clip(data[i] * b) * c + lift)
+    const g = clip(clip(data[i + 1] * b) * c + lift)
+    const l = clip(clip(data[i + 2] * b) * c + lift)
+    const grey = (0.213 * r + 0.715 * g + 0.072 * l) * (1 - s)
+    data[i] = grey + r * s
+    data[i + 1] = grey + g * s
+    data[i + 2] = grey + l * s
+  }
+}
+
+/** Fills the picture edge to edge, centred. */
+function drawCover(ctx: CanvasRenderingContext2D, pic: Pic, W: number, H: number) {
+  const [iw, ih] = sizeOf(pic)
+  const scale = Math.max(W / iw, H / ih)
+  ctx.drawImage(pic, (W - iw * scale) / 2, (H - ih * scale) / 2, iw * scale, ih * scale)
 }
 
 export function canvasToBlob(canvas: HTMLCanvasElement, type: 'image/png' | 'image/jpeg') {
@@ -158,37 +210,4 @@ export function canvasToBlob(canvas: HTMLCanvasElement, type: 'image/png' | 'ima
       type === 'image/jpeg' ? 0.92 : undefined,
     )
   })
-}
-
-/**
- * Shrinks very large local inputs before inference to avoid memory pressure on
- * phones and make browser processing faster. The original never leaves device.
- */
-export async function compressForUpload(file: File, maxEdge = 1280): Promise<File> {
-  const url = URL.createObjectURL(file)
-  try {
-    const img = await loadImage(url)
-    const longest = Math.max(img.naturalWidth, img.naturalHeight)
-    if (longest <= maxEdge) return file
-
-    const scale = maxEdge / longest
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.round(img.naturalWidth * scale)
-    canvas.height = Math.round(img.naturalHeight * scale)
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return file
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-
-    // Keep PNG as PNG so images that are already transparent stay lossless.
-    const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg'
-    const blob = await canvasToBlob(canvas, type)
-    // Local inference is constrained by pixel dimensions, not file size. Keep
-    // the resized version even if a PNG becomes a little larger in bytes.
-    return new File([blob], file.name, { type })
-  } catch {
-    return file
-  } finally {
-    URL.revokeObjectURL(url)
-  }
 }
