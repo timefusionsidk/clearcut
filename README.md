@@ -1,15 +1,31 @@
 # ClearCut
 
-ClearCut is a privacy-first web app for removing an image background. It has no user accounts, no image-processing backend and no uploaded-image storage.
+ClearCut removes the background from a photo, in the browser. Scissors cut round the subject, the scrap falls away, and new paper slides in underneath. There are no accounts, no image-processing server and no stored photos.
 
 ## What is included
 
-- JPG, PNG and WebP upload validation (10 MB maximum)
-- Browser-only removal with MIT-licensed BiRefNet Lite through Transformers.js and ONNX Runtime Web
-- In-browser result editor: transparent, colour, gradient, image and blurred backgrounds; subject adjustments and shadow
-- PNG and JPG downloads
-- Direct, unrestricted downloads
-- Optional standard display advertisements only
+- JPG, PNG and WebP photos up to 10 MB: choose, drop or paste one anywhere
+- Background removal on the visitor's own device, with [MODNet](https://huggingface.co/Xenova/modnet) through Transformers.js in a web worker
+- A sample picture that can be cut by hand: drag the scissors, or tap them
+- Papers: clear, solid colours, gradients, the blurred photo or a photo of your own
+- Size, place, light and shadow controls, and a touch-up brush with undo
+- PNG and JPG downloads, at the photo's own size (up to 16 megapixels) or smaller
+- An optional standard display banner, off unless it is configured
+
+MODNet was trained on portraits. People cut well; pets and products are hit and miss.
+
+## Where things are
+
+| Path | What it does |
+| --- | --- |
+| `src/components/Studio.tsx` | The tool: its state, the words on the left and the downloads |
+| `src/components/Stage.tsx` | The mat, the scissors, moving the cutout and the touch-up brush |
+| `src/components/Drawer.tsx` | The paper and the controls |
+| `src/lib/removal.ts`, `removal.worker.ts` | Finding the subject |
+| `src/lib/outline.ts` | The line the scissors follow |
+| `src/lib/compose.ts` | Drawing the picture, on screen and for downloads |
+
+The fonts in `public/fonts` are under the SIL Open Font License.
 
 ## Run locally
 
@@ -38,6 +54,6 @@ The default public URL is `https://clearcut.timefusionsidk.com`. When a custom d
 
 - Test the model download and processing path on a current Android phone, iPhone and desktop browser.
 - Configure an approved standard display placement only if you want advertising.
-- Replace the privacy-policy update date and add a public support email before launch.
+- Update the date in the privacy policy whenever it changes.
 - Test a JPG, PNG and WebP on desktop and mobile; test an image near 10 MB.
 - Explain to users that model download time and local performance depend on their browser and device.
